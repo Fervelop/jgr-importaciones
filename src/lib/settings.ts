@@ -25,8 +25,8 @@ export type Env = {
   DEV_LOGIN?: string;
   /**
    * Qué tienda atiende este Worker. Vacío o "jgr": la tienda principal.
-   * Otro valor (por ejemplo "t2"): una tienda con los mismos productos y fotos de JGR,
-   * pero con sus propios precios, su propio WhatsApp, sus propios pedidos y un panel limitado.
+   * Otro valor (por ejemplo "t2"): una tienda completa con sus propios productos, categorías,
+   * ajustes (logo, colores, textos, WhatsApp...) y pedidos, que además puede vender productos de JGR.
    */
   STORE?: string;
 };
@@ -41,55 +41,18 @@ export function storeId(env: Pick<Env, 'STORE'>): string {
 
 export const isMainStore = (store: string) => store === MAIN_STORE;
 
-/** Ajustes propios de una tienda secundaria (lo que la diferencia de JGR). */
-export type StoreOverrides = { whatsapp: string };
-
-const overridesKey = (store: string) => `tienda:${store}`;
-
-export async function getStoreOverrides(db: D1Database, store: string): Promise<StoreOverrides> {
-  if (isMainStore(store)) return { whatsapp: '' };
-  try {
-    const row = await db.prepare('SELECT value FROM settings WHERE key = ?1').bind(overridesKey(store)).first<{ value: string }>();
-    return sanitizeOverrides(parseJSON<unknown>(row?.value, {}));
-  } catch {
-    return { whatsapp: '' };
-  }
-}
-
-export function sanitizeOverrides(v: any): StoreOverrides {
-  return { whatsapp: String(v?.whatsapp ?? '').replace(/\D/g, '').slice(0, 15) };
-}
-
-export async function saveStoreOverrides(db: D1Database, store: string, value: unknown) {
-  if (isMainStore(store)) throw new Error('La tienda principal no usa ajustes propios.');
-  const clean = sanitizeOverrides(value);
-  await db
-    .prepare(
-      `INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, CURRENT_TIMESTAMP)
-       ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`,
-    )
-    .bind(overridesKey(store), JSON.stringify(clean))
-    .run();
-  return clean;
-}
+/** WhatsApp que la tienda 2 guardaba aparte antes de tener ajustes propios (solo se lee). */
+const legacyKey = (store: string) => `tienda:${store}`;
+/** Clave de una sección de ajustes: JGR usa el nombre de la sección; otra tienda le antepone su identificador. */
+export const sectionKey = (section: string, store: string = MAIN_STORE) => (isMainStore(store) ? section : `${store}:${section}`);
 
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v));
 
 /**
- * Ajustes de la tienda. Una tienda secundaria usa todo lo de JGR (marca, colores, inicio, textos)
- * y solo cambia el número de WhatsApp (si ya lo configuraste en su panel).
+ * Ajustes de una tienda. Cada tienda tiene los suyos; si a otra tienda le falta una sección
+ * (por ejemplo, nunca la guardó en su panel), usa la de JGR.
  */
 export async function getSettings(db: D1Database, store: string = MAIN_STORE): Promise<Settings> {
-  const out = await getMainSettings(db);
-  if (!isMainStore(store)) {
-    const o = await getStoreOverrides(db, store);
-    if (o.whatsapp) out.store.whatsapp = o.whatsapp;
-  }
-  return out;
-}
-
-async function getMainSettings(db: D1Database): Promise<Settings> {
-  const out = clone(DEFAULT_SETTINGS);
   let rows: { key: string; value: string }[] = [];
   try {
     const res = await db.prepare('SELECT key, value FROM settings').all<{ key: string; value: string }>();
@@ -97,12 +60,24 @@ async function getMainSettings(db: D1Database): Promise<Settings> {
   } catch {
     // Base sin inicializar: se usan los valores por defecto.
   }
-  for (const row of rows) {
-    if (!(SETTINGS_SECTIONS as readonly string[]).includes(row.key)) continue;
-    const key = row.key as SettingsSection;
-    const saved = parseJSON<unknown>(row.value, null);
-    if (saved === null) continue;
-    (out as any)[key] = sanitizeSection(key, saved);
+  return settingsFromRows(rows, store);
+}
+
+/** Arma los ajustes de `store` a partir de las filas de la tabla `settings`. */
+export function settingsFromRows(rows: { key: string; value: string }[], store: string = MAIN_STORE): Settings {
+  const out = clone(DEFAULT_SETTINGS);
+  const byKey = new Map(rows.map((r) => [r.key, r.value]));
+  const main = isMainStore(store);
+  for (const section of SETTINGS_SECTIONS) {
+    const raw = (!main && byKey.get(sectionKey(section, store))) || byKey.get(section);
+    const saved = parseJSON<unknown>(raw, null);
+    if (saved !== null) (out as any)[section] = sanitizeSection(section, saved);
+  }
+  if (!main && !byKey.has(sectionKey('store', store))) {
+    // Tienda 2 antes de la migración 0002: su WhatsApp estaba guardado aparte.
+    const legacy = parseJSON<any>(byKey.get(legacyKey(store)), null);
+    const wa = String(legacy?.whatsapp || '').replace(/\D/g, '');
+    if (wa) out.store.whatsapp = wa;
   }
   return out;
 }
@@ -129,6 +104,7 @@ export function sanitizeSection(section: SettingsSection, v: any): any {
         name: str(v?.name, 80) || d.brand.name,
         slogan: str(v?.slogan, 120),
         logo: safeImage(v?.logo) || d.brand.logo,
+        favicon: safeImage(v?.favicon),
       };
     case 'theme':
       return { light: tokens(v?.light, d.theme.light), dark: tokens(v?.dark, d.theme.dark) };
@@ -252,14 +228,14 @@ export function sanitizeSection(section: SettingsSection, v: any): any {
   }
 }
 
-export async function saveSection(db: D1Database, section: SettingsSection, value: unknown) {
+export async function saveSection(db: D1Database, section: SettingsSection, value: unknown, store: string = MAIN_STORE) {
   const clean = sanitizeSection(section, value);
   await db
     .prepare(
       `INSERT INTO settings (key, value, updated_at) VALUES (?1, ?2, CURRENT_TIMESTAMP)
        ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = CURRENT_TIMESTAMP`,
     )
-    .bind(section, JSON.stringify(clean))
+    .bind(sectionKey(section, store), JSON.stringify(clean))
     .run();
   return clean;
 }

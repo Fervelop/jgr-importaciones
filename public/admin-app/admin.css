@@ -159,6 +159,12 @@ input[role="switch"]:checked::after { transform: translateX(16px); }
 .prod-celda small { color: var(--muted); font-size: 0.8125rem; }
 .en-linea { width: 130px; min-height: 36px; padding: 6px 10px; font-variant-numeric: tabular-nums; }
 .en-linea--corto { width: 100px; }
+select.en-linea { width: 190px; }
+.en-linea:disabled { opacity: 0.5; cursor: not-allowed; }
+.celda-estado { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; }
+.mini-check { display: inline-flex; align-items: center; gap: 6px; font-size: 0.8125rem; cursor: pointer; }
+.mini-check input { width: 16px; height: 16px; accent-color: var(--gold-text); }
+.mini-check:has(input:disabled) { opacity: 0.5; cursor: not-allowed; }
 .acciones { display: flex; gap: 2px; justify-content: flex-end; white-space: nowrap; }
 .paginador { display: flex; gap: 6px; flex-wrap: wrap; justify-content: center; padding-top: 8px; }
 .paginador__n { min-width: 36px; height: 36px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); cursor: pointer; font-variant-numeric: tabular-nums; }

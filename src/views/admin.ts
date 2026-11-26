@@ -9,10 +9,10 @@ function head(s: Settings, title: string) {
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex, nofollow">
 <title>${title} | ${s.brand.name}</title>
-<link rel="icon" href="/marca/favicon-32.png" sizes="32x32">
+<link rel="icon" href="${s.brand.favicon || '/marca/favicon-32.png'}">
 <script>try{if(localStorage.getItem('jgr-theme')==='dark')document.documentElement.setAttribute('data-theme','dark')}catch(e){}</script>
 <link rel="stylesheet" href="/assets/css/fonts.css">
-<link rel="stylesheet" href="/admin-app/admin.css?v=2">
+<link rel="stylesheet" href="/admin-app/admin.css?v=3">
 ${themeStyle(s)}`;
 }
 
@@ -56,10 +56,10 @@ export function adminShell(s: Settings, user: { login: string; name: string; ava
   return html`<!doctype html>
 <html lang="es-CO" data-theme="light"><head>${head(s, 'Panel')}</head>
 <body>
-<div class="app" id="app" data-user='${raw(JSON.stringify(user).replace(/'/g, '&#39;').replace(/</g, '\\u003c'))}' data-store='${raw(JSON.stringify(store).replace(/'/g, '&#39;').replace(/</g, '\\u003c'))}'>
+<div class="app" id="app" data-user='${raw(JSON.stringify(user).replace(/'/g, '&#39;').replace(/</g, '\\u003c'))}' data-store='${raw(JSON.stringify({ ...store, name: s.brand.name, logo: s.brand.logo }).replace(/'/g, '&#39;').replace(/</g, '\\u003c'))}'>
   <p class="app__cargando">Cargando el panel…</p>
 </div>
 <noscript><p class="app__cargando">El panel necesita JavaScript activado.</p></noscript>
-<script type="module" src="/admin-app/admin.js?v=4"></script>
+<script type="module" src="/admin-app/admin.js?v=5"></script>
 </body></html>`;
 }

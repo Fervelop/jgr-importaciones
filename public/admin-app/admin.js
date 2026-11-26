@@ -4,10 +4,10 @@ import { formatCOP, discountPercent } from '/assets/js/order.js';
 
 const app = document.getElementById('app');
 const USER = JSON.parse(app.dataset.user || '{}');
-// Tienda de este panel. En la tienda 2 el panel solo maneja sus precios, sus pedidos y su WhatsApp.
+// Tienda de este panel. Cada tienda maneja todo lo suyo; shop además elige productos de JGR para vender.
 const STORE = JSON.parse(app.dataset.store || '{"id":"jgr","main":true}');
 const SECUNDARIA = !STORE.main;
-const PANEL_NAME = SECUNDARIA ? 'Panel Tienda 2' : 'Panel JGR';
+const PANEL_NAME = SECUNDARIA ? 'Panel Shop' : 'Panel JGR';
 
 /* ---------- Utilidades ---------- */
 function h(tag, attrs = {}, ...children) {
@@ -352,14 +352,10 @@ function repeater({ items, fields, addLabel, empty, onChange, max = 50 }) {
 }
 
 /* ---------- Estructura del panel ---------- */
-const NAV = SECUNDARIA ? [
+const NAV = [
   { id: 'resumen', label: 'Resumen', icon: 'home' },
-  { id: 'precios', label: 'Precios', icon: 'box' },
-  { id: 'pedidos', label: 'Pedidos', icon: 'receipt' },
-  { id: 'whatsapp', label: 'WhatsApp', icon: 'whatsapp' },
-] : [
-  { id: 'resumen', label: 'Resumen', icon: 'home' },
-  { id: 'productos', label: 'Productos', icon: 'box' },
+  { id: 'productos', label: SECUNDARIA ? 'Mis productos' : 'Productos', icon: 'box' },
+  ...(SECUNDARIA ? [{ id: 'catalogo', label: 'Productos de JGR', icon: 'store' }] : []),
   { id: 'categorias', label: 'Categorías', icon: 'folder' },
   { id: 'pedidos', label: 'Pedidos', icon: 'receipt' },
   { id: 'inicio', label: 'Página de inicio', icon: 'layout' },
@@ -385,7 +381,7 @@ const navList = h('ul');
 const sidebar = h(
   'aside',
   { class: 'lateral', id: 'lateral' },
-  h('a', { class: 'lateral__marca', href: '#/resumen' }, h('img', { src: '/marca/logo.webp', alt: '', width: 40, height: 36 }), h('span', {}, h('strong', { text: PANEL_NAME }), h('small', { text: SECUNDARIA ? 'Precios y pedidos' : 'Administración' }))),
+  h('a', { class: 'lateral__marca', href: '#/resumen' }, h('img', { src: STORE.logo || '/marca/logo.webp', alt: '', width: 40, height: 36 }), h('span', {}, h('strong', { text: PANEL_NAME }), h('small', { text: 'Administración' }))),
   h('nav', { 'aria-label': 'Secciones del panel' }, navList),
   h(
     'div',
@@ -437,12 +433,14 @@ async function route() {
   }
   lastHash = hash;
   document.body.classList.remove('menu-abierto');
-  const [, section = 'resumen', sub] = hash.split('?')[0].split('/');
+  let [, section = 'resumen', sub] = hash.split('?')[0].split('/');
+  // Direcciones antiguas del panel de shop.
+  if (section === 'precios') section = 'catalogo';
+  if (section === 'whatsapp') section = 'tienda';
   for (const a of navList.querySelectorAll('a')) a.toggleAttribute('aria-current', a.dataset.nav === section);
   main.replaceChildren(h('p', { class: 'cargando', text: 'Cargando…' }));
   try {
-    const views = SECUNDARIA ? VIEWS2 : VIEWS;
-    const view = views[section] || views.resumen;
+    const view = (SECUNDARIA || section !== 'catalogo' ? VIEWS[section] : null) || VIEWS.resumen;
     await view(sub);
   } catch (e) {
     if (e.message !== '401') main.replaceChildren(h('div', { class: 'aviso aviso--error' }, h('p', { text: e.message }), h('button', { class: 'btn btn--linea btn--sm', onclick: route, text: 'Intentar de nuevo' })));
@@ -478,7 +476,8 @@ VIEWS.resumen = async () => {
   const r = await api('/resumen');
   const p = r.productos || {};
   const stat = (n, label, href) => h('a', { class: 'dato', href }, h('strong', { text: String(n ?? 0) }), h('span', { text: label }));
-  main.replaceChildren(
+  const k = r.catalogo;
+  main.replaceChildren(...[
     h('div', { class: 'cab-vista' }, h('div', {}, h('h1', { text: `Hola, ${(USER.name || USER.login).split(' ')[0]}` }), h('p', { text: 'Esto es lo que pasa en tu tienda.' })),
       h('div', { class: 'cab-vista__acc' }, h('a', { class: 'btn btn--primario', href: '#/productos/nuevo' }, icon('plus', 16), 'Nuevo producto'))),
     h(
@@ -489,6 +488,12 @@ VIEWS.resumen = async () => {
       stat(p.agotados, 'agotados', '#/productos?estado=agotados'),
       stat(r.pedidos7?.n, 'pedidos en 7 días', '#/pedidos'),
     ),
+    k ? h('section', { class: 'panel' },
+      h('div', { class: 'panel__cab' }, h('h2', { text: 'De dónde salen tus productos' })),
+      h('p', { text: `${k.propios || 0} propios (los creas y editas aquí) y ${k.vinculados || 0} de los ${k.jgr || 0} productos de JGR (fotos y textos de JGR, con tu precio y tu categoría).` }),
+      h('div', { class: 'accesos' },
+        h('a', { href: '#/productos/nuevo' }, icon('plus'), 'Crear un producto propio'),
+        h('a', { href: '#/catalogo?estado=sin-precio' }, icon('store'), 'Elegir productos de JGR'))) : null,
     h(
       'section',
       { class: 'panel' },
@@ -510,7 +515,7 @@ VIEWS.resumen = async () => {
         h('a', { href: '#/apariencia' }, icon('palette'), 'Cambiar colores y logo'),
       ),
     ),
-  );
+  ].filter(Boolean));
 };
 
 function estadoPill(s) {
@@ -572,7 +577,7 @@ VIEWS.productos = async (sub) => {
   );
 
   main.replaceChildren(
-    h('div', { class: 'cab-vista' }, h('div', {}, h('h1', { text: 'Productos' }), h('p', { text: 'Edita precios y unidades directamente en la tabla, o abre un producto para cambiar todo.' })),
+    h('div', { class: 'cab-vista' }, h('div', {}, h('h1', { text: SECUNDARIA ? 'Mis productos' : 'Productos' }), h('p', {}, 'Edita precios y unidades directamente en la tabla, o abre un producto para cambiar todo.', SECUNDARIA ? h('span', {}, ' Los productos de JGR que vendes están en ', h('a', { href: '#/catalogo', text: 'Productos de JGR' }), '.') : null)),
       h('div', { class: 'cab-vista__acc' }, h('a', { class: 'btn btn--primario', href: '#/productos/nuevo' }, icon('plus', 16), 'Nuevo producto'))),
     h('section', { class: 'panel' }, filtros, info,
       h('div', { class: 'tabla-wrap' },
@@ -1165,6 +1170,7 @@ VIEWS.apariencia = async () => {
           field({ label: 'Nombre de la tienda', value: v.name, attrs: { maxlength: 80 }, onInput: (x) => { v.name = x; mark(); } }),
           field({ label: 'Eslogan', value: v.slogan, attrs: { maxlength: 120 }, onInput: (x) => { v.slogan = x; mark(); } }),
           imageField({ label: 'Logo', value: v.logo, hint: 'Usa un PNG o WEBP con fondo transparente.', onChange: (x) => { v.logo = x || '/marca/logo.webp'; mark(); } }),
+          imageField({ label: 'Icono de la pestaña (favicon)', value: v.favicon, hint: 'Imagen cuadrada pequeña, PNG de 64 × 64 o más. Si la dejas vacía se usa el icono de JGR.', onChange: (x) => { v.favicon = x || ''; mark(); } }),
         );
       }),
       section('theme', 'Colores', (n, v, mark) => {
@@ -1293,58 +1299,34 @@ VIEWS.tienda = async () => {
   });
 };
 
-/* ================= VISTAS DE LA TIENDA 2 =================
-   Los productos, fotos, categorías y textos son los de JGR y se cambian en el panel de JGR.
-   Aquí solo se ponen los precios de esta tienda, se ven sus pedidos y se cambia su WhatsApp. */
-const VIEWS2 = {};
-
-VIEWS2.resumen = async () => {
-  setTitle('Resumen');
-  const r = await api('/resumen');
-  const p = r.productos || {};
-  const stat = (n, label, href) => h('a', { class: 'dato', href }, h('strong', { text: String(n ?? 0) }), h('span', { text: label }));
-  const sinPrecio = (Number(p.total) || 0) - (Number(p.conPrecio) || 0);
-  main.replaceChildren(...[
-    h('div', { class: 'cab-vista' }, h('div', {}, h('h1', { text: `Hola, ${(USER.name || USER.login).split(' ')[0]}` }), h('p', { text: 'Tienda 2 usa los productos, fotos y textos de JGR, con sus propios precios, pedidos y WhatsApp.' })),
-      h('div', { class: 'cab-vista__acc' }, h('a', { class: 'btn btn--primario', href: '#/precios?estado=sin-precio' }, icon('edit', 16), 'Poner precios'))),
-    r.whatsapp ? null : h('p', { class: 'aviso aviso--alerta' }, `Aún no has puesto el WhatsApp de esta tienda, así que los pedidos llegan al de JGR (+${r.whatsappJGR}). `, h('a', { href: '#/whatsapp', text: 'Ponerlo ahora' })),
-    h(
-      'section',
-      { class: 'datos-fila', 'aria-label': 'Cifras de la tienda 2' },
-      stat(p.visibles, 'productos a la venta', '#/precios?estado=con-precio'),
-      stat(sinPrecio, 'sin precio (no se ven)', '#/precios?estado=sin-precio'),
-      stat(p.ofertas, 'en oferta', '#/precios?estado=ofertas'),
-      stat(r.pedidos7?.n, 'pedidos en 7 días', '#/pedidos'),
-    ),
-    h(
-      'section',
-      { class: 'panel' },
-      h('div', { class: 'panel__cab' }, h('h2', { text: 'Últimos pedidos' }), h('a', { href: '#/pedidos', text: 'Ver todos' })),
-      r.recientes.length
-        ? h('ul', { class: 'lista-simple' }, r.recientes.map((o) => h('li', {}, h('span', {}, h('strong', { text: o.code }), h('small', { text: ` ${fmtDate(o.createdAt)}${o.customer?.name ? ` · ${o.customer.name}` : ''}` })), h('span', { class: 'num', text: formatCOP(o.total) }), estadoPill(o.status))))
-        : h('p', { class: 'vacio', text: 'Todavía no hay pedidos en esta tienda. Aparecerán aquí cuando un cliente envíe su carrito por WhatsApp.' }),
-    ),
-  ].filter(Boolean));
-};
-
-VIEWS2.precios = async () => {
-  setTitle('Precios');
+/* ================= PRODUCTOS DE JGR (solo en shop) =================
+   Shop elige qué productos de JGR vende: con precio se ven en shop, sin precio no.
+   Las fotos, textos, variantes y unidades siguen siendo los de JGR; el precio, la categoría
+   de shop y el destacado son de shop. "Copiar" lo vuelve un producto propio para editarlo todo. */
+VIEWS.catalogo = async () => {
+  setTitle('Productos de JGR');
   const params = new URLSearchParams((location.hash.split('?')[1]) || '');
   const state = { q: params.get('q') || '', categoria: params.get('categoria') || '', estado: params.get('estado') || 'todos', pagina: Number(params.get('pagina')) || 1 };
-  const cats = await categories(true);
+  const own = await categories(true);
+  let mainCats = [];
   const tbody = h('tbody');
   const info = h('p', { class: 'tabla-info', role: 'status' });
   const pager = h('nav', { class: 'paginador', 'aria-label': 'Páginas de productos' });
+  const catFilter = h('span');
 
   const load = async () => {
     const qs = new URLSearchParams({ q: state.q, categoria: state.categoria, estado: state.estado, pagina: String(state.pagina) });
-    history.replaceState(null, '', `#/precios?${qs}`);
+    history.replaceState(null, '', `#/catalogo?${qs}`);
     lastHash = location.hash;
     const data = await api(`/precios?${qs}`);
-    info.textContent = data.total === 1 ? '1 producto' : `${data.total} productos`;
+    if (!mainCats.length) {
+      mainCats = data.mainCategories || [];
+      catFilter.replaceChildren(field({ label: 'Categoría en JGR', type: 'select', value: state.categoria, options: [{ value: '', label: 'Todas' }, ...categoryOptions(mainCats, { includeNone: false })], onInput: (v) => { state.categoria = v; state.pagina = 1; load(); } }));
+    }
+    info.textContent = data.total === 1 ? '1 producto de JGR' : `${data.total} productos de JGR`;
     tbody.textContent = '';
-    if (!data.items.length) tbody.append(h('tr', {}, h('td', { colspan: 5, class: 'vacio' }, 'Ningún producto coincide con estos filtros.')));
-    for (const p of data.items) tbody.append(priceRow(p, cats));
+    if (!data.items.length) tbody.append(h('tr', {}, h('td', { colspan: 6, class: 'vacio' }, 'Ningún producto coincide con estos filtros.')));
+    for (const p of data.items) tbody.append(catalogRow(p, own, mainCats, load));
     pager.textContent = '';
     if (data.pages > 1) {
       for (let i = 1; i <= data.pages; i++) {
@@ -1358,73 +1340,105 @@ VIEWS2.precios = async () => {
     'div',
     { class: 'filtros' },
     field({ label: 'Buscar', type: 'search', value: state.q, attrs: { placeholder: 'Nombre o referencia' }, onInput: (v) => { clearTimeout(timer); timer = setTimeout(() => { state.q = v; state.pagina = 1; load(); }, 300); } }),
-    field({ label: 'Categoría', type: 'select', value: state.categoria, options: [{ value: '', label: 'Todas' }, ...categoryOptions(cats, { includeNone: false, onlyRoots: false })], onInput: (v) => { state.categoria = v; state.pagina = 1; load(); } }),
+    catFilter,
     field({
       label: 'Mostrar',
       type: 'select',
       value: state.estado,
       options: [
         { value: 'todos', label: 'Todos' },
-        { value: 'con-precio', label: 'Con precio (se venden aquí)' },
-        { value: 'sin-precio', label: 'Sin precio (no se ven aquí)' },
-        { value: 'ofertas', label: 'En oferta' },
+        { value: 'con-precio', label: 'Los que vendo aquí' },
+        { value: 'sin-precio', label: 'Los que no vendo aquí' },
+        { value: 'ofertas', label: 'En oferta aquí' },
       ],
       onInput: (v) => { state.estado = v; state.pagina = 1; load(); },
     }),
   );
 
   main.replaceChildren(
-    h('div', { class: 'cab-vista' }, h('div', {}, h('h1', { text: 'Precios de la tienda 2' }),
-      h('p', { text: 'Escribe el precio de cada producto para esta tienda. Si lo dejas vacío, el producto no aparece aquí. Llena "Precio anterior" con un valor mayor para que salga en Ofertas del día. Los cambios en JGR no se tocan.' }))),
+    h('div', { class: 'cab-vista' }, h('div', {}, h('h1', { text: 'Productos de JGR' }),
+      h('p', { text: 'Para vender un producto de JGR en esta tienda, escríbele precio y elige su categoría. Sin precio no aparece aquí. Las fotos, textos y unidades se mantienen iguales a JGR. Si quieres cambiarle fotos o textos solo aquí, usa "Copiar y editar".' }))),
     h('section', { class: 'panel' }, filtros, info,
       h('div', { class: 'tabla-wrap' },
         h('table', { class: 'tabla' },
-          h('thead', {}, h('tr', {}, h('th', { text: 'Producto' }), h('th', { text: 'Precio en JGR' }), h('th', { text: 'Precio aquí (COP)' }), h('th', { text: 'Precio anterior aquí' }), h('th', { text: 'Estado' }))),
+          h('thead', {}, h('tr', {}, h('th', { text: 'Producto' }), h('th', { text: 'Precio en JGR' }), h('th', { text: 'Precio aquí (COP)' }), h('th', { text: 'Precio anterior aquí' }), h('th', { text: 'Categoría aquí' }), h('th', { text: 'Estado' }))),
           tbody)),
       pager),
   );
   await load();
 };
 
-function priceRow(p, cats) {
-  const cat = cats.find((c) => c.id === p.categoryId);
-  const parent = cat?.parentId ? cats.find((c) => c.id === cat.parentId) : null;
-  const state = h('span');
+function catalogRow(p, own, mainCats, reload) {
+  const cat = mainCats.find((c) => c.id === p.mainCategoryId);
+  const parent = cat?.parentId ? mainCats.find((c) => c.id === cat.parentId) : null;
+  const state = h('span', { class: 'celda-estado' });
   let row;
-  const paintState = () => {
-    row?.classList.toggle('is-oculto', p.price === null);
-    let label = 'Sin precio: no se ve';
+  const priceInput = h('input', { type: 'number', min: 0, step: 100, value: p.price ?? '', placeholder: 'No lo vendo', class: 'en-linea', 'aria-label': `Precio de ${p.name} en esta tienda` });
+  const compareInput = h('input', { type: 'number', min: 0, step: 100, value: p.compareAtPrice ?? '', placeholder: 'Opcional', class: 'en-linea', 'aria-label': `Precio anterior de ${p.name} en esta tienda` });
+  const catSelect = h('select', { class: 'en-linea', 'aria-label': `Categoría de ${p.name} en esta tienda` },
+    categoryOptions(own).map((o) => h('option', { value: o.value, text: o.label, selected: String(p.categoryId ?? '') === o.value })));
+  const featured = h('input', { type: 'checkbox', checked: p.featured, 'aria-label': `Destacar ${p.name} en esta tienda` });
+  const copyBtn = h('button', { type: 'button', class: 'btn btn--texto btn--sm', title: 'Crea un producto propio igual a este para cambiarle fotos, textos o variantes solo en esta tienda' }, icon('copy', 14), 'Copiar y editar');
+
+  const paint = () => {
+    const selling = p.price !== null;
+    row?.classList.toggle('is-oculto', !selling);
+    catSelect.disabled = !selling;
+    featured.disabled = !selling;
+    compareInput.disabled = !selling;
+    let label = 'No se vende aquí';
     let cls = 'pill';
-    if (p.price !== null && !p.visible) { label = 'Oculto en JGR'; }
-    else if (p.price !== null && p.soldOut) { label = 'Agotado'; cls = 'pill pill--cancelado'; }
-    else if (p.price !== null) {
+    if (selling && !p.visible) label = 'Oculto en JGR';
+    else if (selling && p.soldOut) { label = 'Agotado'; cls = 'pill pill--cancelado'; }
+    else if (selling) {
       const pct = discountPercent(p.price, p.compareAtPrice);
       label = pct ? `A la venta · -${pct}%` : 'A la venta';
       cls = pct ? 'pill pill--oferta' : 'pill pill--confirmado';
     }
-    state.replaceChildren(h('span', { class: cls, text: label }));
+    state.replaceChildren(h('span', { class: cls, text: label }), h('label', { class: 'mini-check' }, featured, ' Destacado'), copyBtn);
   };
-  paintState();
-  const priceInput = h('input', { type: 'number', min: 0, step: 100, value: p.price ?? '', placeholder: 'Sin precio', class: 'en-linea', 'aria-label': `Precio de ${p.name} en la tienda 2` });
-  const compareInput = h('input', { type: 'number', min: 0, step: 100, value: p.compareAtPrice ?? '', placeholder: 'Opcional', class: 'en-linea', 'aria-label': `Precio anterior de ${p.name} en la tienda 2` });
-  const save = async () => {
+  const save = async (extra = {}) => {
     const price = priceInput.value === '' ? null : Number(priceInput.value);
     const compareAtPrice = compareInput.value === '' || price === null ? null : Number(compareInput.value);
+    const body = { price, compareAtPrice, ...extra };
     try {
-      const { value } = await api(`/precios/${p.id}`, { method: 'PUT', body: { price, compareAtPrice } });
+      const { value } = await api(`/precios/${p.id}`, { method: 'PUT', body });
+      const was = p.price;
       p.price = value ? value.price : null;
       p.compareAtPrice = value ? value.compareAtPrice : null;
-      toast(value ? 'Precio guardado' : 'Sin precio: ya no se ve en la tienda 2');
+      if (value) { p.categoryId = value.categoryId; p.featured = value.featured; }
+      toast(!value ? 'Ya no se vende en esta tienda' : was === null ? 'Listo: ya se vende en esta tienda' : 'Guardado');
     } catch (e) {
       toast(e.message, 'error');
     }
     priceInput.value = p.price ?? '';
     compareInput.value = p.compareAtPrice ?? '';
-    paintState();
+    catSelect.value = String(p.categoryId ?? '');
+    featured.checked = p.featured;
+    paint();
   };
-  priceInput.addEventListener('change', save);
-  compareInput.addEventListener('change', save);
-  const extra = [p.sku, p.variants ? `${p.variants} variante${p.variants > 1 ? 's' : ''} (mismo ajuste que en JGR)` : '', cat ? (parent ? `${parent.name} › ${cat.name}` : cat.name) : ''].filter(Boolean).join(' · ');
+  priceInput.addEventListener('change', () => save());
+  compareInput.addEventListener('change', () => save());
+  catSelect.addEventListener('change', () => save({ categoryId: catSelect.value || null }));
+  featured.addEventListener('change', () => save({ featured: featured.checked }));
+  copyBtn.addEventListener('click', async () => {
+    const ok = await confirmDialog({
+      title: 'Copiar a mis productos',
+      text: `Se crea "${p.name}" como producto propio de esta tienda, con las mismas fotos y textos, para que lo cambies como quieras. Desde ese momento los cambios que hagan en JGR ya no le llegan.${p.price !== null ? ' El de JGR deja de venderse aquí para que no salga dos veces.' : ''}`,
+      confirm: 'Copiar',
+      danger: false,
+    });
+    if (!ok) return;
+    try {
+      const { item } = await api(`/precios/${p.id}/copiar`, { method: 'POST' });
+      toast('Copiado a tus productos');
+      location.hash = `#/productos/${item.id}`;
+    } catch (e) {
+      toast(e.message, 'error');
+    }
+  });
+  paint();
+  const extra = [p.sku, p.variants ? `${p.variants} variante${p.variants > 1 ? 's' : ''} (con los ajustes de JGR)` : '', cat ? `En JGR: ${parent ? `${parent.name} › ${cat.name}` : cat.name}` : ''].filter(Boolean).join(' · ');
   row = h(
     'tr',
     { class: p.price === null ? 'is-oculto' : '' },
@@ -1435,40 +1449,11 @@ function priceRow(p, cats) {
     h('td', { class: 'num' }, h('span', { text: formatCOP(p.mainPrice) }), p.mainCompareAtPrice ? h('small', { text: ` antes ${formatCOP(p.mainCompareAtPrice)}` }) : null),
     h('td', {}, priceInput),
     h('td', {}, compareInput),
+    h('td', {}, catSelect),
     h('td', {}, state),
   );
+  paint();
   return row;
 }
-
-VIEWS2.pedidos = (sub) => VIEWS.pedidos(sub);
-
-VIEWS2.whatsapp = async () => {
-  setTitle('WhatsApp');
-  const data = await api('/tienda-propia');
-  const v = { ...data.value };
-  const saveBtn = h('button', { type: 'submit', class: 'btn btn--primario' }, icon('check', 16), 'Guardar cambios');
-  const form = h('form', { class: 'ajustes', novalidate: true },
-    h('section', { class: 'panel' }, h('h2', { text: 'Pedidos por WhatsApp' }),
-      field({ label: 'Número de WhatsApp de la tienda 2', value: v.whatsapp, hint: `Con indicativo del país y sin espacios. Ej.: 573001234567. Si lo dejas vacío, los pedidos llegan al de JGR (+${data.whatsappJGR}).`, attrs: { inputmode: 'tel', maxlength: 15 }, onInput: (x) => { v.whatsapp = x.replace(/\D/g, ''); setDirty(true); } }),
-      h('p', { class: 'campo__ayuda', text: 'El saludo del mensaje, los medios de pago, las ciudades con contraentrega, las redes y los textos son los mismos de JGR y se cambian en el panel de JGR.' })),
-    h('div', { class: 'barra-guardar' }, h('span', { class: 'barra-guardar__estado', text: 'Cambios sin guardar' }), h('a', { class: 'btn btn--linea', href: '/', target: '_blank', rel: 'noopener' }, icon('eye', 16), 'Ver tienda'), saveBtn),
-  );
-  form.addEventListener('submit', async (e) => {
-    e.preventDefault();
-    if (v.whatsapp && v.whatsapp.length < 10) return toast('El número parece incompleto. Escríbelo con el indicativo del país, por ejemplo 573001234567.', 'error');
-    saveBtn.disabled = true;
-    try {
-      await api('/tienda-propia', { method: 'PUT', body: v });
-      setDirty(false);
-      toast('Guardado. Los pedidos de la tienda 2 ya llegan a este número.');
-    } catch (err) {
-      toast(err.message, 'error');
-    } finally {
-      saveBtn.disabled = false;
-    }
-  });
-  main.replaceChildren(h('div', { class: 'cab-vista' }, h('div', {}, h('h1', { text: 'WhatsApp' }), h('p', { text: 'Número al que llegan los pedidos de la tienda 2.' }))), form);
-  setDirty(false);
-};
 
 route();

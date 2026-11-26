@@ -64,82 +64,78 @@ Pueden entrar el dueño del repositorio (`Fervelop`) y los colaboradores con per
 
 ---
 
-## Tienda 2 (mismos productos, otros precios)
+## Shop (segunda tienda completa)
 
 | | |
 |---|---|
-| **Tienda** | https://shop.jgrimportaciones.workers.dev |
-| **Panel** | https://shop.jgrimportaciones.workers.dev/admin |
-| **Cloudflare** | Worker `shop`, la **misma** base de datos `jgr-db` y las **mismas** fotos `jgr-imagenes` |
+| **Tienda** | https://shop.jgrimportaciones.com |
+| **Panel** | https://shop.jgrimportaciones.com/admin |
+| **Cloudflare** | Worker `shop` (`--env shop`), la **misma** base de datos `jgr-db` y el **mismo** espacio de fotos `jgr-imagenes` |
 
-**Qué comparte con JGR:** productos, fotos, descripciones, variantes, unidades disponibles, categorías, página de inicio, colores, logo, textos, medios de pago y ciudades con contraentrega. Todo eso se cambia **solo en el panel de JGR** y se ve en las dos tiendas.
+Shop es una tienda completa. Su panel tiene lo mismo que el de JGR, y todo lo que cambies ahí es **solo de shop**:
 
-**Qué es propio de la tienda 2:**
-- **Precios** (y precio anterior para ofertas). Un producto **sin precio** en la tienda 2 **no aparece** en ella.
-- **WhatsApp** de pedidos. Si no lo pones, los pedidos llegan al de JGR.
-- **Pedidos**: cada panel ve solo los suyos. Los de la tienda 2 tienen el código `JGR2-...`.
+- **Mis productos:** productos propios de shop (fotos, textos, variantes, precio, unidades). JGR no los ve.
+- **Productos de JGR:** cualquier producto de JGR se puede vender en shop. Escríbele **precio** y elige su **categoría de shop** (y si va destacado). Sin precio, no aparece en shop. Las fotos, textos, variantes y unidades siguen siendo las de JGR: si cambian en JGR, cambian en shop. Si quieres cambiarle fotos o textos solo en shop, usa **Copiar y editar**: se vuelve un producto propio de shop y el de JGR deja de venderse ahí, para que no salga dos veces.
+- **Categorías, página de inicio, colores y logo (incluido el icono de la pestaña), textos y páginas, medios de pago, WhatsApp, redes y contacto:** propios de shop.
+- **Pedidos:** cada panel ve solo los suyos. Los de shop tienen el código `JGR2-...`.
 
-**Panel de la tienda 2:** solo tiene Resumen, Precios, Pedidos y WhatsApp. No puede crear, editar ni borrar productos, fotos, categorías ni textos: el servidor lo bloquea aunque se intente por fuera del panel. Solo entran los usuarios de GitHub que estén en `ADMIN_USERS` dentro de `env.shop` en `wrangler.jsonc` (hoy, solo `Fervelop`). Los colaboradores del repositorio **no** entran. Una sesión abierta en un panel no sirve en el otro.
+> Un producto de JGR que se oculta (Publicado = no) o se agota en JGR también se oculta o se agota en shop, porque es el mismo producto y las mismas unidades.
 
-> Si ocultas un producto en JGR (Publicado = no) o se agota, también se oculta o se agota en la tienda 2, porque es el mismo producto y las mismas unidades.
+**Quién entra al panel de shop:** solo los usuarios de GitHub de `ADMIN_USERS` dentro de `env.shop` en `wrangler.jsonc` (hoy, solo `Fervelop`). Los colaboradores del repositorio **no** entran. Una sesión de un panel no sirve en el otro, y cada panel solo puede leer y cambiar los datos de su tienda (el servidor lo comprueba).
 
-### Ponerla en línea (una sola vez, en este orden)
+### Actualizar shop a tienda completa (una sola vez, migración 0002)
 
-**1. Respaldo y migración de la base de datos** (antes de subir el código; no borra nada, solo agrega la tabla de precios de la tienda 2 y la columna "tienda" a los pedidos):
-
-```powershell
-npx wrangler d1 export jgr-db --remote --output=respaldo-antes-shop.sql
-npm run db:migrar:shop
-```
-
-**2. Subir el código** (JGR se vuelve a publicar sola y sigue igual):
+Hazlo en un momento de poco movimiento. Toma unos 2 minutos. En PowerShell, en la carpeta del proyecto, con el código nuevo ya copiado:
 
 ```powershell
+# 1. Respaldo (guárdalo fuera del proyecto; nunca en GitHub)
+npx wrangler d1 export jgr-db --remote --output=respaldo-antes-shop-completa.sql
+
+# 2. Migración y publicación de las dos tiendas, seguidas
+npm run db:migrar:shop2
+npm run deploy
+npm run deploy:shop
+
+# 3. Subir el código a GitHub
 git add .
-git commit -m "Tienda 2 con precios, WhatsApp, pedidos y panel propios"
+git commit -m "Shop como tienda completa"
 git push
 ```
 
-**3. Crear una segunda GitHub OAuth App** para el panel de la tienda 2 (GitHub solo permite una dirección de regreso por app). En GitHub → **Settings → Developer settings → OAuth Apps → New OAuth App**:
-- Application name: `Panel Tienda 2`
-- Homepage URL: `https://shop.jgrimportaciones.workers.dev`
-- Authorization callback URL: `https://shop.jgrimportaciones.workers.dev/auth/callback`
+Qué hace la migración: no borra nada. Separa las categorías por tienda, marca todos los productos actuales como de JGR y le da a shop una **copia** de las categorías y de todos los ajustes de JGR (logo, colores, inicio, textos, pagos, redes), con su WhatsApp. Los productos de JGR que shop ya vendía siguen ahí, con su precio y en la categoría equivalente de shop. Desde ese momento, cada tienda cambia lo suyo sin tocar la otra.
 
-Copia el **Client ID** y pégalo en `wrangler.jsonc`, en `env.shop.vars.GITHUB_CLIENT_ID` (reemplaza `REEMPLAZAR_CLIENT_ID_SHOP`). Luego **Generate a new client secret** y guárdalo para el paso 5. Sube el cambio con `git add`, `git commit` y `git push`.
+- Corre los pasos 2 seguidos: entre la migración y `npm run deploy`, JGR muestra por un momento las categorías repetidas.
+- Si `db:migrar:shop2` dice `duplicate column name: store`, la migración ya estaba hecha y no cambió nada.
+- **No** ejecutes `npm run db:init:remote`: borra todos los productos y categorías de las dos tiendas.
 
-**4. Publicar la tienda 2:**
+### Configuración de shop (ya hecha; queda como referencia)
 
-```powershell
-npx wrangler login
-npm run deploy:shop
-```
-
-**5. Poner los secretos de la tienda 2** (te pide pegar cada valor):
+- Base de datos: migración 0001 (`npm run db:migrar:shop`), aplicada en noviembre de 2026.
+- GitHub OAuth App propia de shop, con callback `https://shop.jgrimportaciones.com/auth/callback`. Su Client ID está en `env.shop.vars.GITHUB_CLIENT_ID`.
+- Secretos de shop (distintos de los de JGR):
 
 ```powershell
 npx wrangler secret put GITHUB_CLIENT_SECRET --env shop
 npx wrangler secret put SESSION_SECRET --env shop
 ```
 
-Para `SESSION_SECRET` usa un texto largo y aleatorio, **distinto** del de JGR. Puedes generar uno con:
+Para `SESSION_SECRET` usa un texto largo y aleatorio. Puedes generar uno con:
 
 ```powershell
 [Convert]::ToBase64String((1..48 | ForEach-Object { Get-Random -Maximum 256 }))
 ```
 
-**6. Entrar al panel** https://shop.jgrimportaciones.workers.dev/admin, poner el **WhatsApp** y luego los **precios**. Mientras un producto no tenga precio, la tienda 2 no lo muestra.
+### Publicación automática de shop (pendiente)
 
-### Publicación automática de la tienda 2 (opcional)
+Sin esto, después de cada `git push` publica shop a mano con `npm run deploy:shop`. Para que sea automático: en Cloudflare → **Workers y Pages → shop → Settings → Builds → Connect**, elige el repositorio `Fervelop/jgr-importaciones`, rama `main`, y en **Deploy command** escribe `npx wrangler deploy --env shop`.
 
-Sin esto, después de cada `git push` publica la tienda 2 a mano con `npm run deploy:shop`. Para que sea automático: en Cloudflare → **Workers y Pages → shop → Settings → Builds → Connect**, elige el repositorio `Fervelop/jgr-importaciones`, rama `main`, y en **Deploy command** escribe `npx wrangler deploy --env shop`.
-
-### Probar la tienda 2 en tu computador
+### Probar shop en tu computador
 
 ```powershell
 npm run dev:shop
 ```
 
-Abre http://localhost:8788 y http://localhost:8788/admin. No puedes tener abiertas la tienda 1 y la 2 en tu computador al mismo tiempo (comparten la base de datos local): cierra una antes de abrir la otra.
+Abre http://localhost:8788 y http://localhost:8788/admin. Puedes tener abiertas las dos tiendas a la vez (`npm run dev` en una ventana y `npm run dev:shop` en otra): comparten la base de datos local, igual que en Cloudflare. Si tu base local es anterior a la migración 0002, aplícala con `npx wrangler d1 execute jgr-db --local --file=./db/migraciones/0002-shop-completa.sql`.
 
 ---
 

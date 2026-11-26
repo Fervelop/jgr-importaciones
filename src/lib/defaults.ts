@@ -23,7 +23,8 @@ export type Slide = { title: string; subtitle: string; buttonText: string; link:
 export type Banner = { title: string; text: string; buttonText: string; link: string; image: string; icon: string; style: string };
 
 export type Settings = {
-  brand: { name: string; slogan: string; logo: string };
+  /** `favicon`: icono de la pestaña del navegador (vacío = el de JGR). */
+  brand: { name: string; slogan: string; logo: string; favicon: string };
   theme: { light: ThemeTokens; dark: ThemeTokens };
   home: {
     slides: Slide[];
@@ -90,6 +91,7 @@ export const DEFAULT_SETTINGS: Settings = {
     name: 'JGR Importaciones',
     slogan: 'Calidad & Confianza',
     logo: '/marca/logo.webp',
+    favicon: '',
   },
   theme: {
     light: {

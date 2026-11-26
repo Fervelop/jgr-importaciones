@@ -95,8 +95,10 @@ ${meta.noindex ? raw('<meta name="robots" content="noindex">') : ''}
 <meta property="og:url" content="${canonical}">
 <meta name="twitter:card" content="summary_large_image">
 <meta name="theme-color" content="${s.theme.light.bg}" id="meta-theme">
-<link rel="icon" href="/marca/favicon-32.png" sizes="32x32">
-<link rel="apple-touch-icon" href="/marca/apple-touch-icon.png">
+${s.brand.favicon
+  ? html`<link rel="icon" href="${s.brand.favicon}">
+<link rel="apple-touch-icon" href="${s.brand.favicon}">`
+  : raw('<link rel="icon" href="/marca/favicon-32.png" sizes="32x32">\n<link rel="apple-touch-icon" href="/marca/apple-touch-icon.png">')}
 <script>try{var t=localStorage.getItem('jgr-theme');if(t==='dark')document.documentElement.setAttribute('data-theme','dark')}catch(e){}</script>
 <link rel="preload" href="/assets/fonts/nunito-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="/assets/css/fonts.css">

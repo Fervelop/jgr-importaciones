@@ -29,6 +29,8 @@ export type Product = {
   specs: Spec[];
   createdAt: string;
   updatedAt: string;
+  /** Tienda dueña del producto. En shop, 'jgr' significa que es un producto de JGR vendido allí. */
+  store: string;
 };
 
 export type Category = {
@@ -70,6 +72,7 @@ function rowToProduct(r: any): Product {
     specs: parseJSON<Spec[]>(r.specs, []),
     createdAt: r.created_at,
     updatedAt: r.updated_at,
+    store: r.store || MAIN,
   };
 }
 
@@ -90,23 +93,35 @@ function rowToCategory(r: any): Category {
 /* ---------- Tienda: de dónde salen los productos ---------- */
 
 const MAIN = 'jgr';
-const PRODUCT_COLS = [
-  'id', 'category_id', 'slug', 'name', 'brand', 'sku', 'short_description', 'description', 'stock', 'sold_out',
-  'featured', 'visible', 'sort_order', 'images', 'options', 'specs', 'created_at', 'updated_at',
+/** Columnas que un producto de JGR lleva igual a otra tienda (fotos, textos, variantes, unidades, visible). */
+const SHARED_COLS = [
+  'id', 'slug', 'name', 'brand', 'sku', 'short_description', 'description', 'stock', 'sold_out',
+  'visible', 'images', 'options', 'specs', 'created_at', 'updated_at',
 ];
+/** Columnas que cada tienda decide para los productos de JGR que vende. */
+const OWN_COLS = ['price', 'compare_at_price', 'category_id', 'featured', 'sort_order'];
+
+function checkStore(store: string) {
+  if (!/^[a-z0-9]{1,20}$/.test(store)) throw new Error('Tienda no válida');
+  return store;
+}
 
 /**
  * Tabla de productos que ve cada tienda.
- * - JGR: la tabla `products` tal cual.
- * - Otra tienda: los mismos productos, pero solo los que tienen precio en `store_prices`
- *   para esa tienda, y con ese precio (y su precio anterior) en lugar del de JGR.
+ * - JGR: sus productos.
+ * - Otra tienda: sus propios productos, más los de JGR que eligió (los que tienen fila en `store_prices`),
+ *   con su propio precio, precio anterior, categoría, destacado y orden.
  */
 export function productSource(store: string = MAIN): string {
-  if (store === MAIN) return 'products';
-  if (!/^[a-z0-9]{1,20}$/.test(store)) throw new Error('Tienda no válida');
-  const cols = PRODUCT_COLS.map((c) => `p0.${c}`).join(', ');
-  return `(SELECT ${cols}, sp.price AS price, sp.compare_at_price AS compare_at_price
-    FROM products p0 JOIN store_prices sp ON sp.product_id = p0.id AND sp.store = '${store}')`;
+  checkStore(store);
+  if (store === MAIN) return `(SELECT * FROM products WHERE store = '${MAIN}')`;
+  const cols = [...SHARED_COLS, ...OWN_COLS, 'store'];
+  const own = cols.join(', ');
+  const linked = [...SHARED_COLS.map((c) => `p0.${c}`), ...OWN_COLS.map((c) => `sp.${c}`), 'p0.store'].join(', ');
+  return `(SELECT ${own} FROM products WHERE store = '${store}'
+    UNION ALL
+    SELECT ${linked} FROM products p0 JOIN store_prices sp ON sp.product_id = p0.id AND sp.store = '${store}'
+    WHERE p0.store = '${MAIN}')`;
 }
 
 /* ---------- Categorías ---------- */
@@ -117,9 +132,10 @@ export async function listCategories(db: D1Database, includeHidden = false, stor
       `SELECT c.*, (SELECT COUNT(*) FROM ${productSource(store)} p WHERE p.category_id = c.id ${
         includeHidden ? '' : 'AND p.visible = 1'
       }) AS product_count
-       FROM categories c ${includeHidden ? '' : 'WHERE c.visible = 1'}
+       FROM categories c WHERE c.store = ?1 ${includeHidden ? '' : 'AND c.visible = 1'}
        ORDER BY c.sort_order ASC, c.name ASC`,
     )
+    .bind(checkStore(store))
     .all();
   return (res.results || []).map(rowToCategory);
 }
@@ -135,13 +151,14 @@ export function buildTree(categories: Category[]): CategoryTree[] {
   });
 }
 
-export async function getCategoryBySlug(db: D1Database, slug: string) {
-  const r = await db.prepare('SELECT * FROM categories WHERE slug = ?1 AND visible = 1').bind(slug).first();
+export async function getCategoryBySlug(db: D1Database, slug: string, store: string = MAIN) {
+  const r = await db.prepare('SELECT * FROM categories WHERE slug = ?1 AND store = ?2 AND visible = 1').bind(slug, store).first();
   return r ? rowToCategory(r) : null;
 }
 
-export async function getCategoryById(db: D1Database, id: number) {
-  const r = await db.prepare('SELECT * FROM categories WHERE id = ?1').bind(id).first();
+/** Categoría de una tienda (no devuelve categorías de la otra tienda). */
+export async function getCategoryById(db: D1Database, id: number, store: string = MAIN) {
+  const r = await db.prepare('SELECT * FROM categories WHERE id = ?1 AND store = ?2').bind(id, store).first();
   return r ? rowToCategory(r) : null;
 }
 
@@ -237,8 +254,9 @@ export async function getProductBySlug(db: D1Database, slug: string, includeHidd
   return r ? rowToProduct(r) : null;
 }
 
-export async function getProductById(db: D1Database, id: number) {
-  const r = await db.prepare('SELECT * FROM products WHERE id = ?1').bind(id).first();
+/** Producto propio de una tienda, tal como se guarda (sin los de JGR que esa tienda vende). */
+export async function getProductById(db: D1Database, id: number, store: string = MAIN) {
+  const r = await db.prepare('SELECT * FROM products WHERE id = ?1 AND store = ?2').bind(id, store).first();
   return r ? rowToProduct(r) : null;
 }
 
@@ -344,12 +362,17 @@ export function cleanProductInput(input: any) {
   };
 }
 
-async function uniqueSlug(db: D1Database, table: 'products' | 'categories', base: string, selfId?: number) {
+/**
+ * Dirección libre. Los productos no repiten dirección entre tiendas (shop también muestra los de JGR);
+ * las categorías solo no la repiten dentro de la misma tienda.
+ */
+async function uniqueSlug(db: D1Database, table: 'products' | 'categories', base: string, selfId?: number, store: string = MAIN) {
   let slug = base;
+  const scope = table === 'categories' ? 'AND store = ?3' : '';
   for (let i = 2; i < 200; i++) {
     const row = await db
-      .prepare(`SELECT id FROM ${table} WHERE slug = ?1 ${selfId ? 'AND id != ?2' : ''}`)
-      .bind(...(selfId ? [slug, selfId] : [slug]))
+      .prepare(`SELECT id FROM ${table} WHERE slug = ?1 AND id != ?2 ${scope}`)
+      .bind(...(table === 'categories' ? [slug, selfId || 0, store] : [slug, selfId || 0]))
       .first();
     if (!row) return slug;
     slug = `${base}-${i}`;
@@ -357,36 +380,48 @@ async function uniqueSlug(db: D1Database, table: 'products' | 'categories', base
   return `${base}-${Date.now()}`;
 }
 
-export async function saveProduct(db: D1Database, input: any, id?: number) {
+async function checkCategory(db: D1Database, categoryId: number | null, store: string) {
+  if (categoryId && !(await getCategoryById(db, categoryId, store))) {
+    throw new ValidationError('categoryId', 'Esa categoría no existe en esta tienda. Elige otra.');
+  }
+}
+
+/** Crea o cambia un producto propio de la tienda `store`. */
+export async function saveProduct(db: D1Database, input: any, id?: number, store: string = MAIN) {
+  checkStore(store);
   const data = cleanProductInput(input);
+  await checkCategory(db, data.category_id, store);
   data.slug = await uniqueSlug(db, 'products', data.slug, id);
   const cols = Object.keys(data);
   const vals = Object.values(data);
   if (id) {
     const set = cols.map((c, i) => `${c} = ?${i + 1}`).join(', ');
     await db
-      .prepare(`UPDATE products SET ${set}, updated_at = CURRENT_TIMESTAMP WHERE id = ?${cols.length + 1}`)
-      .bind(...vals, id)
+      .prepare(`UPDATE products SET ${set}, updated_at = CURRENT_TIMESTAMP WHERE id = ?${cols.length + 1} AND store = ?${cols.length + 2}`)
+      .bind(...vals, id, store)
       .run();
-    return getProductById(db, id);
+    return getProductById(db, id, store);
   }
   const marks = cols.map((_, i) => `?${i + 1}`).join(', ');
   const res = await db
-    .prepare(`INSERT INTO products (${cols.join(', ')}) VALUES (${marks})`)
-    .bind(...vals)
+    .prepare(`INSERT INTO products (${cols.join(', ')}, store) VALUES (${marks}, ?${cols.length + 1})`)
+    .bind(...vals, store)
     .run();
-  return getProductById(db, Number(res.meta.last_row_id));
+  return getProductById(db, Number(res.meta.last_row_id), store);
 }
 
-export async function deleteProduct(db: D1Database, id: number) {
-  // También se borran sus precios en las otras tiendas.
+export async function deleteProduct(db: D1Database, id: number, store: string = MAIN) {
+  if (!(await getProductById(db, id, store))) return;
+  // Si es de JGR, también deja de venderse en las otras tiendas.
   await db.batch([
     db.prepare('DELETE FROM store_prices WHERE product_id = ?1').bind(id),
-    db.prepare('DELETE FROM products WHERE id = ?1').bind(id),
+    db.prepare('DELETE FROM products WHERE id = ?1 AND store = ?2').bind(id, store),
   ]);
 }
 
-export async function saveCategory(db: D1Database, input: any, id?: number) {
+export async function saveCategory(db: D1Database, input: any, id?: number, store: string = MAIN) {
+  checkStore(store);
+  if (id && !(await getCategoryById(db, id, store))) throw new ValidationError('id', 'Esa categoría no existe en esta tienda.');
   const name = str(input?.name, 80).trim();
   if (!name) throw new ValidationError('name', 'Escribe el nombre de la categoría.');
   let parentId: number | null =
@@ -395,7 +430,7 @@ export async function saveCategory(db: D1Database, input: any, id?: number) {
       : toInt(input.parentId, 0, 1) || null;
   if (parentId && id && parentId === id) throw new ValidationError('parentId', 'Una categoría no puede estar dentro de sí misma.');
   if (parentId) {
-    const parent = await getCategoryById(db, parentId);
+    const parent = await getCategoryById(db, parentId, store);
     if (!parent) throw new ValidationError('parentId', 'La categoría principal no existe.');
     if (parent.parentId) throw new ValidationError('parentId', 'Solo se permiten dos niveles: elige una categoría principal.');
     if (id) {
@@ -405,7 +440,7 @@ export async function saveCategory(db: D1Database, input: any, id?: number) {
   }
   const data = {
     parent_id: parentId,
-    slug: await uniqueSlug(db, 'categories', slugify(str(input?.slug, 120) || name) || `categoria-${Date.now()}`, id),
+    slug: await uniqueSlug(db, 'categories', slugify(str(input?.slug, 120) || name) || `categoria-${Date.now()}`, id, store),
     name,
     description: str(input?.description, 600),
     image: safeImage(input?.image),
@@ -417,34 +452,47 @@ export async function saveCategory(db: D1Database, input: any, id?: number) {
   if (id) {
     const set = cols.map((c, i) => `${c} = ?${i + 1}`).join(', ');
     await db
-      .prepare(`UPDATE categories SET ${set}, updated_at = CURRENT_TIMESTAMP WHERE id = ?${cols.length + 1}`)
-      .bind(...vals, id)
+      .prepare(`UPDATE categories SET ${set}, updated_at = CURRENT_TIMESTAMP WHERE id = ?${cols.length + 1} AND store = ?${cols.length + 2}`)
+      .bind(...vals, id, store)
       .run();
-    return getCategoryById(db, id);
+    return getCategoryById(db, id, store);
   }
   const marks = cols.map((_, i) => `?${i + 1}`).join(', ');
-  const res = await db.prepare(`INSERT INTO categories (${cols.join(', ')}) VALUES (${marks})`).bind(...vals).run();
-  return getCategoryById(db, Number(res.meta.last_row_id));
+  const res = await db
+    .prepare(`INSERT INTO categories (${cols.join(', ')}, store) VALUES (${marks}, ?${cols.length + 1})`)
+    .bind(...vals, store)
+    .run();
+  return getCategoryById(db, Number(res.meta.last_row_id), store);
 }
 
-export async function deleteCategory(db: D1Database, id: number) {
+export async function deleteCategory(db: D1Database, id: number, store: string = MAIN) {
+  if (!(await getCategoryById(db, id, store))) return;
   // Los productos y subcategorías quedan sin categoría (no se borran).
   await db.batch([
     db.prepare('UPDATE products SET category_id = NULL WHERE category_id = ?1').bind(id),
+    db.prepare('UPDATE store_prices SET category_id = NULL WHERE category_id = ?1').bind(id),
     db.prepare('UPDATE categories SET parent_id = NULL WHERE parent_id = ?1').bind(id),
-    db.prepare('DELETE FROM categories WHERE id = ?1').bind(id),
+    db.prepare('DELETE FROM categories WHERE id = ?1 AND store = ?2').bind(id, store),
   ]);
 }
 
-export async function reorder(db: D1Database, table: 'products' | 'categories', ids: number[]) {
+/** Guarda el orden. En otra tienda, el orden de los productos de JGR que vende se guarda aparte. */
+export async function reorder(db: D1Database, table: 'products' | 'categories', ids: number[], store: string = MAIN) {
+  checkStore(store);
   const clean = ids.filter((n) => Number.isInteger(n) && n > 0).slice(0, 500);
   if (!clean.length) return;
-  await db.batch(clean.map((id, i) => db.prepare(`UPDATE ${table} SET sort_order = ?1 WHERE id = ?2`).bind(i, id)));
+  const stmts = clean.map((id, i) => db.prepare(`UPDATE ${table} SET sort_order = ?1 WHERE id = ?2 AND store = ?3`).bind(i, id, store));
+  if (table === 'products' && store !== MAIN) {
+    stmts.push(...clean.map((id, i) => db.prepare('UPDATE store_prices SET sort_order = ?1 WHERE product_id = ?2 AND store = ?3').bind(i, id, store)));
+  }
+  await db.batch(stmts);
 }
 
 /* ---------- Precios de una tienda secundaria ---------- */
 
 export type StorePrice = { price: number; compareAtPrice: number | null };
+/** Cómo vende otra tienda un producto de JGR. */
+export type LinkedProduct = StorePrice & { categoryId: number | null; featured: boolean };
 
 /** Limpia el precio de otra tienda. `price` vacío significa "no se vende en esa tienda". */
 export function cleanStorePrice(input: any): StorePrice | null {
@@ -461,29 +509,69 @@ export function cleanStorePrice(input: any): StorePrice | null {
   return { price, compareAtPrice: compare };
 }
 
-export async function getStorePrice(db: D1Database, store: string, productId: number): Promise<StorePrice | null> {
+export async function getStorePrice(db: D1Database, store: string, productId: number): Promise<LinkedProduct | null> {
   const r = await db
-    .prepare('SELECT price, compare_at_price FROM store_prices WHERE store = ?1 AND product_id = ?2')
+    .prepare('SELECT price, compare_at_price, category_id, featured FROM store_prices WHERE store = ?1 AND product_id = ?2')
     .bind(store, productId)
-    .first<{ price: number; compare_at_price: number | null }>();
-  return r ? { price: Number(r.price), compareAtPrice: r.compare_at_price ? Number(r.compare_at_price) : null } : null;
+    .first<{ price: number; compare_at_price: number | null; category_id: number | null; featured: number }>();
+  return r
+    ? {
+        price: Number(r.price),
+        compareAtPrice: r.compare_at_price ? Number(r.compare_at_price) : null,
+        categoryId: r.category_id ?? null,
+        featured: !!r.featured,
+      }
+    : null;
 }
 
-export async function setStorePrice(db: D1Database, store: string, productId: number, input: any) {
+/** Categoría de `store` equivalente (misma dirección) a la categoría de JGR del producto. */
+export async function matchingCategory(db: D1Database, store: string, productId: number): Promise<number | null> {
+  const r = await db
+    .prepare(
+      `SELECT c2.id FROM products p JOIN categories cj ON cj.id = p.category_id
+       JOIN categories c2 ON c2.store = ?1 AND c2.slug = cj.slug WHERE p.id = ?2`,
+    )
+    .bind(store, productId)
+    .first<{ id: number }>();
+  return r?.id ?? null;
+}
+
+/**
+ * Pone, cambia o quita un producto de JGR en otra tienda. Precio vacío = no se vende allí.
+ * `categoryId` y `featured` son opcionales: si no llegan se conserva lo que había
+ * (o, la primera vez, la categoría equivalente de esa tienda y el destacado de JGR).
+ */
+export async function setStorePrice(db: D1Database, store: string, productId: number, input: any): Promise<LinkedProduct | null> {
   if (store === MAIN) throw new Error('JGR usa el precio del producto.');
+  checkStore(store);
   const clean = cleanStorePrice(input);
   if (!clean) {
     await db.prepare('DELETE FROM store_prices WHERE store = ?1 AND product_id = ?2').bind(store, productId).run();
     return null;
   }
+  const current = await getStorePrice(db, store, productId);
+  let categoryId: number | null;
+  if (input && 'categoryId' in input) {
+    categoryId = input.categoryId === null || input.categoryId === '' ? null : toInt(input.categoryId, 0, 1) || null;
+    await checkCategory(db, categoryId, store);
+  } else if (current) {
+    categoryId = current.categoryId;
+  } else {
+    categoryId = await matchingCategory(db, store, productId);
+  }
+  let featured: boolean;
+  if (input && 'featured' in input) featured = !!input.featured;
+  else if (current) featured = current.featured;
+  else featured = !!(await db.prepare('SELECT featured FROM products WHERE id = ?1').bind(productId).first<{ featured: number }>())?.featured;
   await db
     .prepare(
-      `INSERT INTO store_prices (store, product_id, price, compare_at_price, updated_at)
-       VALUES (?1, ?2, ?3, ?4, CURRENT_TIMESTAMP)
+      `INSERT INTO store_prices (store, product_id, price, compare_at_price, category_id, featured, updated_at)
+       VALUES (?1, ?2, ?3, ?4, ?5, ?6, CURRENT_TIMESTAMP)
        ON CONFLICT(store, product_id) DO UPDATE SET price = excluded.price,
-         compare_at_price = excluded.compare_at_price, updated_at = CURRENT_TIMESTAMP`,
+         compare_at_price = excluded.compare_at_price, category_id = excluded.category_id,
+         featured = excluded.featured, updated_at = CURRENT_TIMESTAMP`,
     )
-    .bind(store, productId, clean.price, clean.compareAtPrice)
+    .bind(store, productId, clean.price, clean.compareAtPrice, categoryId, featured ? 1 : 0)
     .run();
-  return clean;
+  return { ...clean, categoryId, featured };
 }

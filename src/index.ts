@@ -253,7 +253,7 @@ function cookieOpts(c: Context, maxAge: number) {
 }
 
 app.get('/admin', async (c) => {
-  const settings = await getSettings(c.env.DB);
+  const settings = await getSettings(c.env.DB, storeId(c.env));
   let session = null;
   try {
     session = await verifySession(getCookie(c, SESSION_COOKIE), sessionSecret(c.env));

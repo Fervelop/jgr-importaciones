@@ -264,16 +264,14 @@ describe('tienda 2', () => {
     expect(sessionFitsStore({ ...base, store: 't2' }, {})).toBe(false);
   });
 
-  it('el panel de la tienda 2 no puede tocar productos, fotos, categorías ni ajustes de JGR', async () => {
+  it('cada panel maneja todo lo suyo y solo shop tiene "Productos de JGR"', async () => {
     const { allowedFor } = await import('../src/routes/admin-api');
-    for (const [m, path] of [['PATCH', '/productos/3'], ['PUT', '/productos/3'], ['POST', '/productos'], ['DELETE', '/productos/3'], ['POST', '/subir'], ['PUT', '/ajustes/store'], ['GET', '/ajustes'], ['POST', '/categorias'], ['DELETE', '/categorias/2']]) {
-      expect(allowedFor('t2', m, path), `${m} ${path}`).toBe(false);
-    }
-    for (const [m, path] of [['GET', '/precios'], ['PUT', '/precios/3'], ['GET', '/pedidos'], ['PATCH', '/pedidos/9'], ['PUT', '/tienda-propia'], ['GET', '/resumen']]) {
+    for (const [m, path] of [['PUT', '/productos/3'], ['POST', '/productos'], ['POST', '/subir'], ['PUT', '/ajustes/brand'], ['POST', '/categorias'], ['GET', '/precios'], ['PUT', '/precios/3'], ['POST', '/precios/3/copiar']]) {
       expect(allowedFor('t2', m, path), `${m} ${path}`).toBe(true);
     }
     expect(allowedFor('jgr', 'PUT', '/productos/3')).toBe(true);
     expect(allowedFor('jgr', 'PUT', '/precios/3')).toBe(false);
+    expect(allowedFor('jgr', 'POST', '/precios/3/copiar')).toBe(false);
   });
 
   it('valida los precios propios y vacío significa que no se vende', async () => {
@@ -281,8 +279,32 @@ describe('tienda 2', () => {
     expect(cleanStorePrice({ price: '' })).toBeNull();
     expect(cleanStorePrice({ price: 85000, compareAtPrice: '' })).toEqual({ price: 85000, compareAtPrice: null });
     expect(() => cleanStorePrice({ price: 85000, compareAtPrice: 80000 })).toThrow(ValidationError);
-    expect(productSource()).toBe('products');
+    expect(productSource()).toContain("store = 'jgr'");
+    // shop: sus productos más los de JGR que eligió
+    expect(productSource('t2')).toContain("WHERE store = 't2'");
     expect(productSource('t2')).toContain("sp.store = 't2'");
     expect(() => productSource("t2' OR 1=1")).toThrow();
+  });
+
+  it('shop tiene sus propios ajustes y lo que no tenga lo toma de JGR', async () => {
+    const { settingsFromRows, sectionKey } = await import('../src/lib/settings');
+    expect(sectionKey('brand')).toBe('brand');
+    expect(sectionKey('brand', 't2')).toBe('t2:brand');
+    const rows = [
+      { key: 'brand', value: JSON.stringify({ name: 'JGR Importaciones', slogan: 'Calidad & Confianza', logo: '/marca/logo.webp' }) },
+      { key: 't2:brand', value: JSON.stringify({ name: 'Shop JGR', slogan: 'Otra tienda', logo: '/img/shop.png', favicon: '/img/fav.png' }) },
+      { key: 'contact', value: JSON.stringify({ email: 'jgr@correo.com', location: 'Ibagué', hours: '' }) },
+      { key: 'tienda:t2', value: JSON.stringify({ whatsapp: '573001112233' }) },
+    ];
+    const jgr = settingsFromRows(rows);
+    const shop = settingsFromRows(rows, 't2');
+    expect(jgr.brand.name).toBe('JGR Importaciones');
+    expect(shop.brand).toEqual({ name: 'Shop JGR', slogan: 'Otra tienda', logo: '/img/shop.png', favicon: '/img/fav.png' });
+    expect(shop.contact.email).toBe('jgr@correo.com');
+    // WhatsApp guardado antes de la migración 0002
+    expect(shop.store.whatsapp).toBe('573001112233');
+    expect(jgr.store.whatsapp).toBe(DEFAULT_SETTINGS.store.whatsapp);
+    const migrated = settingsFromRows([...rows, { key: 't2:store', value: JSON.stringify({ whatsapp: '573009998877' }) }], 't2');
+    expect(migrated.store.whatsapp).toBe('573009998877');
   });
 });

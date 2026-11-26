@@ -5,7 +5,10 @@ import {
   deleteCategory,
   deleteProduct,
   getProductById,
+  getStorePrice,
   listCategories,
+  matchingCategory,
+  productSource,
   reorder,
   saveCategory,
   saveProduct,
@@ -13,35 +16,21 @@ import {
   ValidationError,
 } from '../lib/db';
 import { SETTINGS_SECTIONS, TRUST_ICONS, DEFAULT_SETTINGS, type SettingsSection } from '../lib/defaults';
-import { getSettings, getStoreOverrides, isMainStore, saveSection, saveStoreOverrides, storeId, type Env } from '../lib/settings';
+import { getSettings, isMainStore, saveSection, storeId, type Env } from '../lib/settings';
 import { parseJSON, toInt } from '../lib/util';
 
 type Vars = { session: Session; store: string };
 
 /**
- * Lo único que puede hacer el panel de una tienda secundaria: ver el resumen, poner sus precios,
- * manejar sus pedidos y cambiar su WhatsApp. Todo lo demás (productos, fotos, categorías,
- * textos, colores) es de JGR y se responde 403.
+ * El panel de cada tienda maneja todo lo suyo (productos, categorías, ajustes, pedidos).
+ * Solo las tiendas secundarias tienen "Productos de JGR" (/precios), donde eligen qué productos
+ * de JGR venden y con qué precio. Cada ruta trabaja únicamente con los datos de su tienda.
  */
-const SECONDARY_ROUTES: [string, RegExp][] = [
-  ['GET', /^\/me$/],
-  ['GET', /^\/resumen$/],
-  ['GET', /^\/categorias$/],
-  ['GET', /^\/precios$/],
-  ['PUT', /^\/precios\/\d+$/],
-  ['GET', /^\/pedidos$/],
-  ['PATCH', /^\/pedidos\/\d+$/],
-  ['DELETE', /^\/pedidos\/\d+$/],
-  ['GET', /^\/tienda-propia$/],
-  ['PUT', /^\/tienda-propia$/],
-];
-/** Rutas que solo existen en el panel de la tienda secundaria. */
-const SECONDARY_ONLY = /^\/(precios|tienda-propia)(\/|$)/;
+const SECONDARY_ONLY = /^\/precios(\/|$)/;
 
 export function allowedFor(store: string, method: string, path: string): boolean {
-  const m = method === 'HEAD' ? 'GET' : method;
   if (isMainStore(store)) return !SECONDARY_ONLY.test(path);
-  return SECONDARY_ROUTES.some(([mm, re]) => mm === m && re.test(path));
+  return true;
 }
 export const adminApi = new Hono<{ Bindings: Env; Variables: Vars }>();
 
@@ -57,10 +46,7 @@ adminApi.use('*', async (c, next) => {
   if (!session || !sessionFitsStore(session, c.env)) return c.json({ error: 'Tu sesión terminó. Vuelve a entrar con GitHub.' }, 401);
   const store = storeId(c.env);
   const path = c.req.path.replace(/^\/api\/admin/, '') || '/';
-  if (!allowedFor(store, c.req.method, path)) {
-    if (isMainStore(store)) return c.json({ error: 'No encontrado.' }, 404);
-    return c.json({ error: 'Esto se cambia desde el panel de JGR. Aquí solo manejas los precios, los pedidos y el WhatsApp de esta tienda.' }, 403);
-  }
+  if (!allowedFor(store, c.req.method, path)) return c.json({ error: 'No encontrado.' }, 404);
   if (c.req.method !== 'GET' && c.req.method !== 'HEAD') {
     const origin = c.req.header('Origin');
     const self = new URL(c.req.url).origin;
@@ -84,79 +70,48 @@ adminApi.get('/me', (c) => c.json({ user: c.get('session') }));
 adminApi.get('/resumen', async (c) => {
   const db = c.env.DB;
   const store = c.get('store');
-  if (!isMainStore(store)) return c.json(await secondarySummary(db, store));
-  const settings = await getSettings(db);
+  const settings = await getSettings(db, store);
   const t = settings.store.lowStockThreshold;
-  const [p, cats, orders, recent] = await Promise.all([
+  const [p, cats, orders, recent, linked] = await Promise.all([
     db
       .prepare(
         `SELECT COUNT(*) AS total,
           SUM(CASE WHEN visible = 1 THEN 1 ELSE 0 END) AS visibles,
           SUM(CASE WHEN sold_out = 1 OR stock = 0 THEN 1 ELSE 0 END) AS agotados,
           SUM(CASE WHEN stock IS NOT NULL AND stock > 0 AND stock <= ?1 AND sold_out = 0 THEN 1 ELSE 0 END) AS pocas
-         FROM products`,
+         FROM ${productSource(store)}`,
       )
       .bind(t)
       .first(),
-    db.prepare('SELECT COUNT(*) AS n FROM categories').first<{ n: number }>(),
+    db.prepare('SELECT COUNT(*) AS n FROM categories WHERE store = ?1').bind(store).first<{ n: number }>(),
     db
       .prepare("SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS suma FROM orders WHERE store = ?1 AND created_at >= datetime('now','-7 days')")
       .bind(store)
       .first(),
     db.prepare('SELECT * FROM orders WHERE store = ?1 ORDER BY id DESC LIMIT 5').bind(store).all(),
+    isMainStore(store)
+      ? null
+      : db
+          .prepare(
+            `SELECT (SELECT COUNT(*) FROM store_prices sp JOIN products p ON p.id = sp.product_id AND p.store = 'jgr' WHERE sp.store = ?1) AS vinculados,
+              (SELECT COUNT(*) FROM products WHERE store = 'jgr') AS jgr,
+              (SELECT COUNT(*) FROM products WHERE store = ?1) AS propios`,
+          )
+          .bind(store)
+          .first(),
   ]);
   return c.json({
     productos: p,
     categorias: cats?.n || 0,
     pedidos7: orders,
     recientes: (recent.results || []).map(orderRow),
+    catalogo: linked,
   });
 });
 
-async function secondarySummary(db: D1Database, store: string) {
-  const [p, orders, recent, own, main] = await Promise.all([
-    db
-      .prepare(
-        `SELECT COUNT(*) AS total,
-          SUM(CASE WHEN sp.product_id IS NOT NULL THEN 1 ELSE 0 END) AS conPrecio,
-          SUM(CASE WHEN sp.product_id IS NOT NULL AND p.visible = 1 THEN 1 ELSE 0 END) AS visibles,
-          SUM(CASE WHEN sp.product_id IS NOT NULL AND sp.compare_at_price > sp.price THEN 1 ELSE 0 END) AS ofertas
-         FROM products p LEFT JOIN store_prices sp ON sp.product_id = p.id AND sp.store = ?1`,
-      )
-      .bind(store)
-      .first(),
-    db
-      .prepare("SELECT COUNT(*) AS n, COALESCE(SUM(total),0) AS suma FROM orders WHERE store = ?1 AND created_at >= datetime('now','-7 days')")
-      .bind(store)
-      .first(),
-    db.prepare('SELECT * FROM orders WHERE store = ?1 ORDER BY id DESC LIMIT 5').bind(store).all(),
-    getStoreOverrides(db, store),
-    getSettings(db),
-  ]);
-  return {
-    productos: p,
-    pedidos7: orders,
-    recientes: (recent.results || []).map(orderRow),
-    whatsapp: own.whatsapp,
-    whatsappJGR: main.store.whatsapp,
-  };
-}
+/* ---------- Tienda secundaria: productos de JGR que vende ---------- */
 
-/* ---------- Tienda secundaria: WhatsApp y precios ---------- */
-
-adminApi.get('/tienda-propia', async (c) => {
-  const store = c.get('store');
-  const [own, main] = await Promise.all([getStoreOverrides(c.env.DB, store), getSettings(c.env.DB)]);
-  return c.json({ value: own, whatsappJGR: main.store.whatsapp });
-});
-
-adminApi.put('/tienda-propia', async (c) => {
-  const body = await c.req.json();
-  const value = await saveStoreOverrides(c.env.DB, c.get('store'), body);
-  return c.json({ value });
-});
-
-/** Todos los productos de JGR con el precio de JGR (referencia) y el de esta tienda. */
+/** Todos los productos de JGR con el precio de JGR (referencia) y lo que esta tienda decidió para cada uno. */
 adminApi.get('/precios', async (c) => {
   const db = c.env.DB;
   const store = c.get('store');
@@ -170,24 +125,26 @@ adminApi.get('/precios', async (c) => {
     binds.push(v);
     return `?${binds.length}`;
   };
-  const where: string[] = [];
+  const where: string[] = ["p.store = 'jgr'"];
   if (q) {
     const like = `%${q.replace(/[\\%_]/g, (m) => '\\' + m)}%`;
     where.push(`(p.name LIKE ${bind(like)} ESCAPE '\\' OR p.sku LIKE ${bind(like)} ESCAPE '\\')`);
   }
+  // Filtra por categoría de JGR (donde está el producto en JGR).
   if (categoria) {
     where.push(`(p.category_id = ${bind(categoria)} OR p.category_id IN (SELECT id FROM categories WHERE parent_id = ${bind(categoria)}))`);
   }
   if (estado === 'con-precio') where.push('sp.product_id IS NOT NULL');
   if (estado === 'sin-precio') where.push('sp.product_id IS NULL');
   if (estado === 'ofertas') where.push('sp.compare_at_price > sp.price');
-  const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const w = `WHERE ${where.join(' AND ')}`;
   const from = 'FROM products p LEFT JOIN store_prices sp ON sp.product_id = p.id AND sp.store = ?1';
   const total = Number((await db.prepare(`SELECT COUNT(*) AS n ${from} ${w}`).bind(...binds).first<{ n: number }>())?.n) || 0;
   const res = await db
     .prepare(
       `SELECT p.id, p.slug, p.name, p.sku, p.category_id, p.price AS main_price, p.compare_at_price AS main_compare,
-        p.visible, p.sold_out, p.stock, p.images, p.options, sp.price AS price, sp.compare_at_price AS compare_at_price
+        p.visible, p.sold_out, p.stock, p.images, p.options, sp.price AS price, sp.compare_at_price AS compare_at_price,
+        sp.category_id AS store_category_id, sp.featured AS store_featured
        ${from} ${w} ORDER BY p.sort_order ASC, p.id DESC LIMIT ${perPage} OFFSET ${(page - 1) * perPage}`,
     )
     .bind(...binds)
@@ -200,7 +157,7 @@ adminApi.get('/precios', async (c) => {
       slug: r.slug,
       name: r.name,
       sku: r.sku || '',
-      categoryId: r.category_id ?? null,
+      mainCategoryId: r.category_id ?? null,
       image: images[0]?.url || '',
       variants: options.length,
       visible: !!r.visible,
@@ -209,52 +166,77 @@ adminApi.get('/precios', async (c) => {
       mainCompareAtPrice: r.main_compare ? Number(r.main_compare) : null,
       price: r.price === null || r.price === undefined ? null : Number(r.price),
       compareAtPrice: r.compare_at_price ? Number(r.compare_at_price) : null,
+      categoryId: r.store_category_id ?? null,
+      featured: !!r.store_featured,
     };
   });
-  return c.json({ items, total, page, pages: Math.max(1, Math.ceil(total / perPage)) });
+  return c.json({ items, total, page, pages: Math.max(1, Math.ceil(total / perPage)), mainCategories: await listCategories(db, true, 'jgr') });
 });
 
-/** Pone o quita el precio de un producto en esta tienda. Precio vacío = no se vende aquí. */
+/** Pone, cambia o quita un producto de JGR en esta tienda. Precio vacío = no se vende aquí. */
 adminApi.put('/precios/:id', async (c) => {
   const id = toInt(c.req.param('id'), 0, 1);
-  if (!(await getProductById(c.env.DB, id))) return c.json({ error: 'Ese producto no existe.' }, 404);
+  if (!(await getProductById(c.env.DB, id, 'jgr'))) return c.json({ error: 'Ese producto no existe.' }, 404);
   const value = await setStorePrice(c.env.DB, c.get('store'), id, await c.req.json());
   return c.json({ value });
+});
+
+/**
+ * Copia un producto de JGR como producto propio de esta tienda, para cambiarle fotos, textos o variantes.
+ * La copia reemplaza al vinculado (deja de venderse el de JGR aquí, para que no salga dos veces).
+ */
+adminApi.post('/precios/:id/copiar', async (c) => {
+  const db = c.env.DB;
+  const store = c.get('store');
+  const id = toInt(c.req.param('id'), 0, 1);
+  const source = await getProductById(db, id, 'jgr');
+  if (!source) return c.json({ error: 'Ese producto no existe.' }, 404);
+  const linked = await getStorePrice(db, store, id);
+  const copy = {
+    ...source,
+    price: linked?.price ?? source.price,
+    compareAtPrice: linked ? linked.compareAtPrice : source.compareAtPrice,
+    categoryId: linked ? linked.categoryId : await matchingCategory(db, store, id),
+    featured: linked ? linked.featured : source.featured,
+  };
+  const item = await saveProduct(db, copy, undefined, store);
+  await setStorePrice(db, store, id, { price: '' });
+  return c.json({ item }, 201);
 });
 
 /* ---------- Ajustes ---------- */
 
 adminApi.get('/ajustes', async (c) => {
-  return c.json({ settings: await getSettings(c.env.DB), defaults: DEFAULT_SETTINGS, icons: TRUST_ICONS });
+  return c.json({ settings: await getSettings(c.env.DB, c.get('store')), defaults: DEFAULT_SETTINGS, icons: TRUST_ICONS });
 });
 
 adminApi.put('/ajustes/:section', async (c) => {
   const section = c.req.param('section') as SettingsSection;
   if (!(SETTINGS_SECTIONS as readonly string[]).includes(section)) return c.json({ error: 'Sección desconocida.' }, 404);
   const body = await c.req.json();
-  const saved = await saveSection(c.env.DB, section, body);
+  const saved = await saveSection(c.env.DB, section, body, c.get('store'));
   return c.json({ section, value: saved });
 });
 
 /* ---------- Categorías ---------- */
 
-adminApi.get('/categorias', async (c) => c.json({ items: await listCategories(c.env.DB, true) }));
+adminApi.get('/categorias', async (c) => c.json({ items: await listCategories(c.env.DB, true, c.get('store')) }));
 
-adminApi.post('/categorias', async (c) => c.json({ item: await saveCategory(c.env.DB, await c.req.json()) }, 201));
+adminApi.post('/categorias', async (c) => c.json({ item: await saveCategory(c.env.DB, await c.req.json(), undefined, c.get('store')) }, 201));
 
 adminApi.put('/categorias/:id', async (c) => {
   const id = toInt(c.req.param('id'), 0, 1);
-  return c.json({ item: await saveCategory(c.env.DB, await c.req.json(), id) });
+  return c.json({ item: await saveCategory(c.env.DB, await c.req.json(), id, c.get('store')) });
 });
 
 adminApi.delete('/categorias/:id', async (c) => {
-  await deleteCategory(c.env.DB, toInt(c.req.param('id'), 0, 1));
+  await deleteCategory(c.env.DB, toInt(c.req.param('id'), 0, 1), c.get('store'));
   return c.json({ ok: true });
 });
 
 adminApi.post('/categorias/orden', async (c) => {
   const body = await c.req.json();
-  await reorder(c.env.DB, 'categories', (body?.ids || []).map(Number));
+  await reorder(c.env.DB, 'categories', (body?.ids || []).map(Number), c.get('store'));
   return c.json({ ok: true });
 });
 
@@ -262,18 +244,20 @@ adminApi.post('/categorias/orden', async (c) => {
 
 adminApi.get('/productos', async (c) => {
   const db = c.env.DB;
-  const settings = await getSettings(db);
+  const store = c.get('store');
+  const settings = await getSettings(db, store);
   const q = (c.req.query('q') || '').trim().slice(0, 80);
   const categoria = toInt(c.req.query('categoria'), 0, 0);
   const estado = c.req.query('estado') || 'todos';
   const page = toInt(c.req.query('pagina'), 1, 1);
   const perPage = 25;
-  const where: string[] = [];
   const binds: unknown[] = [];
   const bind = (v: unknown) => {
     binds.push(v);
     return `?${binds.length}`;
   };
+  // Solo los productos propios de esta tienda (en shop, los de JGR se manejan en "Productos de JGR").
+  const where: string[] = [`store = ${bind(store)}`];
   if (q) {
     const like = `%${q.replace(/[\\%_]/g, (m) => '\\' + m)}%`;
     where.push(`(name LIKE ${bind(like)} ESCAPE '\\' OR sku LIKE ${bind(like)} ESCAPE '\\')`);
@@ -287,56 +271,59 @@ adminApi.get('/productos', async (c) => {
   if (estado === 'pocas') where.push(`(stock IS NOT NULL AND stock > 0 AND stock <= ${bind(settings.store.lowStockThreshold)} AND sold_out = 0)`);
   if (estado === 'destacados') where.push('featured = 1');
   if (estado === 'sin-categoria') where.push('category_id IS NULL');
-  const w = where.length ? `WHERE ${where.join(' AND ')}` : '';
+  const w = `WHERE ${where.join(' AND ')}`;
   const total = Number((await db.prepare(`SELECT COUNT(*) AS n FROM products ${w}`).bind(...binds).first<{ n: number }>())?.n) || 0;
   const res = await db
     .prepare(`SELECT * FROM products ${w} ORDER BY sort_order ASC, id DESC LIMIT ${perPage} OFFSET ${(page - 1) * perPage}`)
     .bind(...binds)
     .all();
-  const items = await Promise.all((res.results || []).map((r: any) => getProductById(db, r.id)));
+  const items = await Promise.all((res.results || []).map((r: any) => getProductById(db, r.id, store)));
   return c.json({ items, total, page, pages: Math.max(1, Math.ceil(total / perPage)) });
 });
 
 adminApi.get('/productos/:id', async (c) => {
-  const p = await getProductById(c.env.DB, toInt(c.req.param('id'), 0, 1));
+  const p = await getProductById(c.env.DB, toInt(c.req.param('id'), 0, 1), c.get('store'));
   return p ? c.json({ item: p }) : c.json({ error: 'Ese producto no existe.' }, 404);
 });
 
-adminApi.post('/productos', async (c) => c.json({ item: await saveProduct(c.env.DB, await c.req.json()) }, 201));
+adminApi.post('/productos', async (c) => c.json({ item: await saveProduct(c.env.DB, await c.req.json(), undefined, c.get('store')) }, 201));
 
 adminApi.put('/productos/:id', async (c) => {
   const id = toInt(c.req.param('id'), 0, 1);
-  if (!(await getProductById(c.env.DB, id))) return c.json({ error: 'Ese producto no existe.' }, 404);
-  return c.json({ item: await saveProduct(c.env.DB, await c.req.json(), id) });
+  const store = c.get('store');
+  if (!(await getProductById(c.env.DB, id, store))) return c.json({ error: 'Ese producto no existe.' }, 404);
+  return c.json({ item: await saveProduct(c.env.DB, await c.req.json(), id, store) });
 });
 
 /** Cambio rápido de uno o varios campos desde la lista (visible, destacado, unidades, precio). */
 adminApi.patch('/productos/:id', async (c) => {
   const id = toInt(c.req.param('id'), 0, 1);
-  const current = await getProductById(c.env.DB, id);
+  const store = c.get('store');
+  const current = await getProductById(c.env.DB, id, store);
   if (!current) return c.json({ error: 'Ese producto no existe.' }, 404);
   const changes = await c.req.json();
   const allowed = ['visible', 'featured', 'soldOutFlag', 'stock', 'price', 'compareAtPrice', 'categoryId', 'sortOrder'];
   const merged: any = { ...current };
   for (const k of allowed) if (k in changes) merged[k] = changes[k];
-  return c.json({ item: await saveProduct(c.env.DB, merged, id) });
+  return c.json({ item: await saveProduct(c.env.DB, merged, id, store) });
 });
 
 adminApi.post('/productos/:id/duplicar', async (c) => {
-  const current = await getProductById(c.env.DB, toInt(c.req.param('id'), 0, 1));
+  const store = c.get('store');
+  const current = await getProductById(c.env.DB, toInt(c.req.param('id'), 0, 1), store);
   if (!current) return c.json({ error: 'Ese producto no existe.' }, 404);
   const copy = { ...current, name: `${current.name} (copia)`, slug: `${current.slug}-copia`, visible: false, featured: false };
-  return c.json({ item: await saveProduct(c.env.DB, copy) }, 201);
+  return c.json({ item: await saveProduct(c.env.DB, copy, undefined, store) }, 201);
 });
 
 adminApi.delete('/productos/:id', async (c) => {
-  await deleteProduct(c.env.DB, toInt(c.req.param('id'), 0, 1));
+  await deleteProduct(c.env.DB, toInt(c.req.param('id'), 0, 1), c.get('store'));
   return c.json({ ok: true });
 });
 
 adminApi.post('/productos/orden', async (c) => {
   const body = await c.req.json();
-  await reorder(c.env.DB, 'products', (body?.ids || []).map(Number));
+  await reorder(c.env.DB, 'products', (body?.ids || []).map(Number), c.get('store'));
   return c.json({ ok: true });
 });
 

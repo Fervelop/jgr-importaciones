@@ -38,10 +38,11 @@
 		"GITHUB_SCOPE": "read:user"
 	},
 	"env": {
-		// Tienda 2: mismos productos, fotos y textos de JGR (misma base de datos y mismas fotos),
-		// con sus propios precios, su propio WhatsApp, sus propios pedidos y un panel limitado.
+		// Shop: tienda completa con sus propios productos, categorías, logo, colores, textos, WhatsApp y pedidos
+		// (misma base de datos y mismo espacio de fotos que JGR). Además puede vender productos de JGR
+		// con su propio precio y categoría (panel > Productos de JGR).
 		// Se publica con: npx wrangler deploy --env shop  (o npm run deploy:shop)
-		// Dirección: https://shop.jgrimportaciones.workers.dev
+		// Dirección: https://shop.jgrimportaciones.com
 		"shop": {
 			"name": "shop",
 			"d1_databases": [
@@ -58,7 +59,7 @@
 				}
 			],
 			"vars": {
-				// Identificador de esta tienda en la base de datos. No lo cambies después de poner precios.
+				// Identificador de esta tienda en la base de datos. No lo cambies: sus productos, categorías y ajustes están guardados con él.
 				"STORE": "t2",
 				// Únicos usuarios de GitHub que entran a /admin de la tienda 2 (los colaboradores del repositorio NO entran).
 				"ADMIN_USERS": "Fervelop",
